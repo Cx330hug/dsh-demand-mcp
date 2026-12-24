@@ -95,7 +95,7 @@ MIT
 ### Install
 
 ``bash
-dsh plugin --profile <profile> add https://github.com/<your-name>/dsh-demand-mcp
+dsh plugin --profile <profile> add https://github.com/Cx330hug/dsh-demand-mcp
 ``
 
 ### Tool
