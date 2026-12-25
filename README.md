@@ -19,10 +19,10 @@ DSH 会把所有已启用 MCP server 的工具 schema 全部注入每一次模�
 
 ## 安装
 
-从 GitHub 安装（把 `<你的用户名>` 换成实际仓库）：
+从 GitHub 安装：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/<你的用户名>/dsh-demand-mcp
+dsh plugin --profile desktop add https://github.com/Cx330hug/dsh-demand-mcp
 ```
 
 或在 DSH 桌面端「插件 → 安装」里填上面的地址。
@@ -31,7 +31,18 @@ dsh plugin --profile desktop add https://github.com/<你的用户名>/dsh-demand
 
 ## 使用
 
-模型工具 `demand_mcp({ action, server, force? })`：
+### Web GUI 面板（推荐）
+
+安装后在 DSH 侧栏出现「**MCP 开关**」入口（⏻），点开即可看到所有 MCP server 的启用/关闭状态，一键切换，受保护通道关闭前会二次确认。面板通过宿主半侧的 JSON API 工作：
+
+| 路由 | 作用 |
+|---|---|
+| `GET /demand-mcp/api/list` | 返回 `{ ok, servers }`，含 `serverName`、`entryId`、`enabled`、`protected` 等 |
+| `POST /demand-mcp/api/set` | body `{ server, enabled, force? }`，切换指定 server |
+
+### 模型工具
+
+`demand_mcp({ action, server, force? })`：
 
 | action | 作用 |
 |---|---|
@@ -68,7 +79,8 @@ dsh plugin --profile desktop add https://github.com/<你的用户名>/dsh-demand
 ## 兼容性
 
 - 实测宿主：DSH 0.2.2-rc.1（Windows x64 / Node 24.21.0）
-- 依赖宿主服务：`tools`、`pluginManager`（`setPluginEnabled` / `listPlugins`）
+- 依赖宿主服务：`tools`、`pluginManager`（`setPluginEnabled` / `listPlugins`）、`webServer`（面板 JSON API）
+- 浏览器半侧通过 `dsh.client.inject` 注册 `sidebar.panellist` / `main` 槽位（`exports[""]./client` 由 `package.json` 的 `./client` 导出提供）
 - 宿主没有单工具级 schema 门控（`toolPolicies` / `allowTools` 等均不存在），所以本插件做的是 **MCP server 级**按需启停。
 
 ## 限制
@@ -94,9 +106,13 @@ MIT
 
 ### Install
 
-``bash
+```bash
 dsh plugin --profile <profile> add https://github.com/Cx330hug/dsh-demand-mcp
-``
+```
+
+### Web GUI
+
+A "MCP 开关" entry appears in the sidebar. It lists all MCP servers and toggles them through `GET /demand-mcp/api/list` and `POST /demand-mcp/api/set`.
 
 ### Tool
 

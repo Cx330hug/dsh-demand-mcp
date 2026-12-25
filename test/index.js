@@ -4,6 +4,7 @@ import { apply } from '../src/index.js'
 
 function fakeCtx(rows, opts = {}) {
   const calls = []
+  const routes = []
   let tool = null
   const pm = {
     profile: opts.profile ?? { dir: null },
@@ -17,10 +18,27 @@ function fakeCtx(rows, opts = {}) {
   const ctx = {
     pluginManager: pm,
     tools: { register(t) { tool = t; return () => {} } },
+    webServer: { register(r) { routes.push(r); return () => {} } },
     effect(fn) { fn() },
   }
   apply(ctx)
-  return { tool, calls, pm }
+  return { tool, calls, pm, routes }
+}
+
+async function api(routes, method, path, body) {
+  const route = routes.find(r => r.path === '/demand-mcp')
+  assert.ok(route, 'prefix route registered')
+  let status = 0
+  let out = ''
+  const res = {
+    writeHead(code) { status = code },
+    end(chunk) { out = chunk ? String(chunk) : '' },
+  }
+  const req = { method, url: path, async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(JSON.stringify(body)) } }
+  await route.handler(req, res)
+  let json = null
+  try { json = JSON.parse(out) } catch {}
+  return { status, json }
 }
 
 const ROWS = [
@@ -88,4 +106,48 @@ test('setPluginEnabled failure is returned as structured error', async () => {
   const r = await tool.execute({ action: 'off', server: 'rea' })
   assert.equal(r.ok, false)
   assert.match(r.error, /boom/)
+})
+
+test('list marks protected desktop automation channels', async () => {
+  const { tool } = fakeCtx(ROWS)
+  const r = await tool.execute({ action: 'list' })
+  const byName = Object.fromEntries(r.servers.map(s => [s.serverName, s]))
+  assert.equal(byName.wincu.protected, true)
+  assert.equal(byName['ui-hands'].protected, true)
+  assert.equal(byName.rea.protected, false)
+})
+
+test('HTTP GET /demand-mcp/api/list lists servers', async () => {
+  const { routes } = fakeCtx(ROWS)
+  const r = await api(routes, 'GET', '/demand-mcp/api/list')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.deepEqual(r.json.servers.map(s => s.serverName), ['rea', 'wincu', 'ui-hands'])
+})
+
+test('HTTP POST /demand-mcp/api/set toggles a server', async () => {
+  const { routes, calls } = fakeCtx(ROWS)
+  const r = await api(routes, 'POST', '/demand-mcp/api/set', { server: 'rea', enabled: true })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.enabled, true)
+  assert.deepEqual(calls, [{ entryId: 'include:mcp-rea', enabled: true }])
+})
+
+test('HTTP POST /demand-mcp/api/set enforces protected channels', async () => {
+  const { routes, calls } = fakeCtx(ROWS)
+  const denied = await api(routes, 'POST', '/demand-mcp/api/set', { server: 'wincu', enabled: false })
+  assert.equal(denied.json.ok, false)
+  assert.equal(denied.json.protected, true)
+  assert.equal(calls.length, 0)
+  const allowed = await api(routes, 'POST', '/demand-mcp/api/set', { server: 'wincu', enabled: false, force: true })
+  assert.equal(allowed.json.ok, true)
+  assert.deepEqual(calls, [{ entryId: 'include:mcp-wincu', enabled: false }])
+})
+
+test('HTTP unknown endpoint returns 404', async () => {
+  const { routes } = fakeCtx(ROWS)
+  const r = await api(routes, 'GET', '/demand-mcp/api/nope')
+  assert.equal(r.status, 404)
+  assert.equal(r.json.ok, false)
 })

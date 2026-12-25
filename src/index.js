@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const name = 'demandMcp'
-export const inject = ['tools', 'pluginManager']
+export const inject = ['tools', 'pluginManager', 'webServer']
 
 /**
  * Desktop automation channels that must stay available: `wincu` drives other
@@ -60,6 +60,7 @@ async function discover(pm) {
         enabled: r.enabled ?? null,
         fiberPhase: r.fiberPhase ?? null,
         readOnly: r.readOnlyReason !== undefined,
+        protected: PROTECTED.has(norm(serverName)),
       }
     })
 }
@@ -74,11 +75,60 @@ function findServer(servers, query) {
   )
 }
 
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(payload))
+}
+
 export function apply(ctx) {
   const pm = ctx.pluginManager
 
-  async function status() {
-    return discover(pm)
+  async function listServers() {
+    try {
+      return { ok: true, servers: await discover(pm) }
+    } catch (error) {
+      return { ok: false, error: `listPlugins failed: ${error?.message ?? String(error)}` }
+    }
+  }
+
+  async function setServer({ server, enabled, force }) {
+    const list = await listServers()
+    if (!list.ok) return list
+    const s = findServer(list.servers, server)
+    if (!s) {
+      return {
+        ok: false,
+        error: `unknown MCP server: ${String(server)}`,
+        available: list.servers.map(x => x.serverName),
+      }
+    }
+
+    const enable = enabled === true
+    if (!enable && PROTECTED.has(norm(s.serverName)) && force !== true) {
+      return {
+        ok: false,
+        error: `refused: ${s.serverName} is a protected desktop automation channel; pass force=true to override`,
+        protected: true,
+      }
+    }
+
+    try {
+      const result = await pm.setPluginEnabled(s.entryId, enable)
+      return {
+        ok: true,
+        server: s.serverName,
+        entryId: s.entryId,
+        enabled: enable,
+        changed: result?.changed ?? null,
+        application: result?.application ?? null,
+        warnings: result?.warnings ?? [],
+        note: enable
+          ? 'Tools restored; no restart needed.'
+          : 'Tool schemas removed from the next request; no restart needed.',
+      }
+    } catch (error) {
+      return { ok: false, error: `setPluginEnabled failed: ${error?.message ?? String(error)}` }
+    }
   }
 
   const tool = {
@@ -109,54 +159,42 @@ export function apply(ctx) {
       if (!['list', 'off', 'on'].includes(action)) {
         return { ok: false, error: `unknown action: ${String(action)}`, allowed: ['list', 'off', 'on'] }
       }
-
-      let servers
-      try {
-        servers = await status()
-      } catch (error) {
-        return { ok: false, error: `listPlugins failed: ${error?.message ?? String(error)}` }
-      }
-
-      if (action === 'list') return { ok: true, servers }
-
-      const s = findServer(servers, args?.server)
-      if (!s) {
-        return {
-          ok: false,
-          error: `unknown MCP server: ${String(args?.server)}`,
-          available: servers.map(x => x.serverName),
-        }
-      }
-
-      const enable = action === 'on'
-      if (!enable && PROTECTED.has(norm(s.serverName)) && args?.force !== true) {
-        return {
-          ok: false,
-          error: `refused: ${s.serverName} is a protected desktop automation channel; pass force=true to override`,
-          protected: true,
-        }
-      }
-
-      try {
-        const result = await pm.setPluginEnabled(s.entryId, enable)
-        return {
-          ok: true,
-          server: s.serverName,
-          entryId: s.entryId,
-          enabled: enable,
-          changed: result?.changed ?? null,
-          application: result?.application ?? null,
-          warnings: result?.warnings ?? [],
-          note: enable
-            ? 'Tools restored; no restart needed.'
-            : 'Tool schemas removed from the next request; no restart needed.',
-        }
-      } catch (error) {
-        return { ok: false, error: `setPluginEnabled failed: ${error?.message ?? String(error)}` }
-      }
+      if (action === 'list') return listServers()
+      return setServer({ server: args?.server, enabled: action === 'on', force: args?.force })
     },
   }
 
   const dispose = ctx.tools.register(tool)
   ctx.effect(() => () => dispose(), 'demand-mcp.tool')
+
+  ctx.effect(() => {
+    const handler = async (req, res) => {
+      try {
+        const pathname = String(req.url ?? '').split('?')[0].replace(/\/+$/, '')
+        if (req.method === 'GET' && pathname.endsWith('/api/list')) {
+          sendJson(res, 200, await listServers())
+          return
+        }
+        if (req.method === 'POST' && pathname.endsWith('/api/set')) {
+          let body = {}
+          try {
+            const chunks = []
+            for await (const c of req) chunks.push(c)
+            const raw = Buffer.concat(chunks).toString('utf8')
+            if (raw) body = JSON.parse(raw)
+          } catch { body = {} }
+          sendJson(res, 200, await setServer({
+            server: body?.server,
+            enabled: body?.enabled === true,
+            force: body?.force === true,
+          }))
+          return
+        }
+        sendJson(res, 404, { ok: false, error: 'unknown demand-mcp endpoint' })
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+      }
+    }
+    return ctx.webServer.register({ kind: 'prefix', path: '/demand-mcp', handler })
+  }, 'demand-mcp: api routes')
 }
